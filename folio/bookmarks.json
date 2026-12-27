@@ -1,0 +1,18 @@
+[
+    {
+        "label": "Downloads",
+        "uri": "file:///home/rio/Downloads"
+    },
+    {
+        "label": "Projects",
+        "uri": "file:///home/rio/Projects"
+    },
+    {
+        "label": "Pictures",
+        "uri": "file:///home/rio/Pictures"
+    },
+    {
+        "label": "Videos",
+        "uri": "file:///home/rio/Videos"
+    }
+]
