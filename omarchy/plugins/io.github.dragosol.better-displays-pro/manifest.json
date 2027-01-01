@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.dragosol.better-displays-pro",
+  "name": "Better Displays Pro",
+  "version": "1.1.9",
+  "author": "dragosol",
+  "license": "MIT",
+  "description": "Multi-monitor settings on one wide panel: native resolution and refresh rate read from each monitor's EDID, scale, rotation, arrangement, mirroring, workspaces, and layouts remembered automatically across hotplug and Hyprland reloads.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Better Displays Pro",
+    "description": "Monitor and display settings from the bar: resolution, refresh rate (EDID-accurate), scale, rotation, arrange and mirror screens, assign workspaces. One wide panel that fits 1280×720; kept layouts come back on their own.",
+    "category": "System",
+    "allowMultiple": false
+  }
+}
