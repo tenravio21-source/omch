@@ -3,6 +3,7 @@
   "cancelRecordingShortcut": "Escape",
   "deviceSelectionCounts": {},
   "keepMicrophoneReady": false,
+  "language": "en",
   "launchAtLogin": true,
   "linux": {
     "asrBackend": "auto",

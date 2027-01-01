@@ -4,15 +4,19 @@
     "layout": {
       "center": [
         {
-          "format": "dddd HH:mm",
-          "formatAlt": "d MMMM 'W'ww yyyy",
-          "id": "omarchy.clock",
-          "verticalFormat": "HH\n—\nmm"
+          "id": "tornikegomareli.spaces"
         }
       ],
       "centerBegin": [
         {
           "id": "omarchy.indicators"
+        },
+        {
+          "id": "crmne.omacal",
+          "barBold": false,
+          "centerOnBar": true,
+          "notifications": true,
+          "hiddenCalendars": ""
         }
       ],
       "centerEnd": [
@@ -51,23 +55,23 @@
       "left": [
         {
           "id": "omarchy.menu"
-        },
-        {
-          "id": "omarchy.workspaces"
         }
       ],
       "right": [
         {
-          "id": "omarchy.tray"
+          "id": "io.github.tyrichards.tray"
+        },
+        {
+          "id": "37signals.hey"
+        },
+        {
+          "id": "foxems.taskline"
         },
         {
           "id": "omarchy.camera"
         },
         {
           "id": "omarchy.keyboard-layout"
-        },
-        {
-          "id": "omarchy.agents"
         },
         {
           "id": "omarchy.bluetooth"
@@ -88,13 +92,9 @@
           "id": "omarchy.power"
         }
       ],
-      "tray": [
-        {
-          "id": "superwhisper.panel"
-        }
-      ]
+      "tray": []
     },
-    "position": "right"
+    "position": "bottom"
   },
   "dock": {
     "background": "auto",
@@ -109,16 +109,12 @@
       "Game Vibes"
     ],
     "position": "bottom",
-    "visibility": "hidden"
+    "visibility": "off"
   },
   "idle": {
     "lock": 300,
     "screensaver": 150
   },
-  "plugins": [
-    {
-      "id": "omarchy-resizeable.resizeable"
-    }
-  ],
+  "plugins": [],
   "version": 1
 }

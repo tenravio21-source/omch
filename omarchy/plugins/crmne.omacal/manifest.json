@@ -1,0 +1,167 @@
+{
+  "schemaVersion": 1,
+  "id": "crmne.omacal",
+  "name": "Calendar for Omarchy",
+  "version": "1.4.0",
+  "author": "Carmine Paolino",
+  "license": "MIT",
+  "description": "Omarchy's stock clock and calendar with your calendars laid over it: HEY, Google Calendar and .ics feeds side by side, per-calendar event chips on the month grid, a day view, new events from the panel or a quick-add shortcut, reminders as notifications, the next event in the bar, and HEY time tracking.",
+  "kinds": [
+    "service",
+    "bar-widget",
+    "overlay"
+  ],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml",
+    "overlay": "QuickAdd.qml"
+  },
+  "barWidget": {
+    "displayName": "Calendar",
+    "description": "The stock date/time label and calendar popup, with your calendar in it.",
+    "category": "Time",
+    "aliases": [
+      "calendar",
+      "clock",
+      "hey",
+      "events",
+      "omacal",
+      "google",
+      "ics"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "center",
+    "defaults": {
+      "heyEnabled": true,
+      "googleEnabled": false,
+      "feedsEnabled": true,
+      "alertLeadMinutes": 15,
+      "notifications": true,
+      "liveSync": true,
+      "timeFormat": "auto",
+      "barBold": false,
+      "centerOnBar": true,
+      "refreshIntervalSec": 300,
+      "quickAddShortcut": "ALT + SHIFT + SPACE",
+      "barEvent": "soon",
+      "placeSuggestions": true
+    },
+    "schema": [
+      {
+        "key": "heyEnabled",
+        "type": "boolean",
+        "label": "Read HEY",
+        "defaultValue": true,
+        "description": "Reads HEY through hey-cli."
+      },
+      {
+        "key": "googleEnabled",
+        "type": "boolean",
+        "label": "Read Google Calendar",
+        "defaultValue": false,
+        "description": "Reads and writes Google Calendar, signed in through gws, the Google Workspace CLI (`gws auth login -s calendar`)."
+      },
+      {
+        "key": "feedsEnabled",
+        "type": "boolean",
+        "label": "Read calendar feeds",
+        "defaultValue": true,
+        "description": "Reads the .ics feeds added in Calendar for Omarchy's own settings, which keeps their addresses in ~/.config/omacal/feeds.json."
+      },
+      {
+        "key": "barEvent",
+        "type": "enum",
+        "label": "Event in the bar",
+        "options": [
+          "soon",
+          "name",
+          "time",
+          "next",
+          "off"
+        ],
+        "defaultValue": "soon",
+        "description": "\"soon\" shows an event's name and when, from its earliest reminder until it ends. \"name\" and \"time\" show only one of the two. \"next\" always shows today's next event. \"off\" shows only the calendar glyph."
+      },
+      {
+        "key": "notifications",
+        "type": "boolean",
+        "label": "Show event reminders as notifications",
+        "defaultValue": true,
+        "description": "Uses the reminders set on each event in HEY or Google, and the alarms a feed carries."
+      },
+      {
+        "key": "placeSuggestions",
+        "type": "boolean",
+        "label": "Suggest places",
+        "defaultValue": true,
+        "description": "Offers places while you type in Where?, from Google with a Google Maps API key (set in Calendar for Omarchy's own settings) or else OpenStreetMap. What you type there is sent to that service."
+      },
+      {
+        "key": "quickAddShortcut",
+        "type": "string",
+        "label": "Quick add shortcut",
+        "defaultValue": "ALT + SHIFT + SPACE",
+        "description": "Opens the new-event card from anywhere. Leave empty to turn it off. A shortcut already in use is not taken."
+      },
+      {
+        "key": "alertLeadMinutes",
+        "type": "integer",
+        "label": "Show the calendar icon this many minutes ahead",
+        "min": 0,
+        "max": 240,
+        "step": 5,
+        "defaultValue": 15,
+        "description": "The icon appears this long before an event starts and stays until it ends. 0 turns it off."
+      },
+      {
+        "key": "timeFormat",
+        "type": "enum",
+        "label": "Event times",
+        "options": [
+          "auto",
+          "12",
+          "24"
+        ],
+        "defaultValue": "auto",
+        "description": "\"auto\" follows the system locale."
+      },
+      {
+        "key": "barBold",
+        "type": "boolean",
+        "label": "Bold in the bar",
+        "defaultValue": false,
+        "description": "Sets the date, time and event in the bar in semibold. Horizontal bars only."
+      },
+      {
+        "key": "centerOnBar",
+        "type": "boolean",
+        "label": "Center popup on the bar",
+        "defaultValue": true,
+        "description": "Centers the calendar popup across the bar. Turn off to anchor it under the widget's bar icon."
+      },
+      {
+        "key": "liveSync",
+        "type": "boolean",
+        "label": "Follow HEY changes live",
+        "defaultValue": true,
+        "description": "Keeps a `hey watch` running so edits made in HEY show up within seconds. Google and feeds are polled at the refresh interval."
+      },
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 30,
+        "max": 3600,
+        "step": 30,
+        "defaultValue": 300
+      },
+      {
+        "key": "hiddenCalendars",
+        "type": "string",
+        "label": "Hidden calendars",
+        "defaultValue": "",
+        "description": "Comma-separated calendars to leave out: keys such as hey:7, as the settings write them, or names, which hide that name on every service. Needed on hey-cli 1.3, which cannot see which calendars are switched off in HEY."
+      }
+    ]
+  }
+}
