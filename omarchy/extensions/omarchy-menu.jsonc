@@ -28,4 +28,7 @@
   // Example: replace the default About action by reusing the same id. Existing
   // fields are kept unless overridden.
   // "system.about": {"icon":"","label":"About","action":"omarchy-launch-or-focus-tui \"zsh -c 'fastfetch; read -k 1'\""},
+// omarchy-we-menu-start
+  "style.wallpaper-engine": {"icon":"󰸉","label":"Wallpaper Engine","keywords":"live animated video scene we steam workshop omatrix dial","when":"test -x \"$(command -v omarchy-we)\"","action":"omarchy-we omatrix"},
+// omarchy-we-menu-end
 }
