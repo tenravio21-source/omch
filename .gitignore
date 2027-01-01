@@ -19,6 +19,9 @@ NvChad/view/
 # --- System & Tool State ---
 # Ignore dconf database (binary file, better to manage via scripts)
 dconf/
+Code/
+libreoffice/
+mise/
 
 # Language server/tooling cache
 node_modules/
