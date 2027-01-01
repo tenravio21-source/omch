@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "ssupt.bluetooth-audio",
+  "name": "Advanced Bluetooth Audio",
+  "version": "0.7.3",
+  "author": "ssupt",
+  "description": "Adds Bluetooth device details, reliable controls, codec selection, and per-device connect-time audio policies",
+  "kinds": [
+    "bar-widget",
+    "service"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml",
+    "service": "Service.qml"
+  },
+  "barWidget": {
+    "displayName": "Advanced Bluetooth Audio",
+    "description": "Adds Bluetooth device details, reliable controls, codec selection, and per-device connect-time audio policies",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.bluetooth"
+  }
+}

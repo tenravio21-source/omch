@@ -74,9 +74,6 @@
           "id": "omarchy.keyboard-layout"
         },
         {
-          "id": "omarchy.bluetooth"
-        },
-        {
           "id": "videinfra.omaudiopanel"
         },
         {
@@ -90,6 +87,9 @@
         },
         {
           "id": "omarchy.power"
+        },
+        {
+          "id": "ssupt.bluetooth-audio"
         }
       ],
       "tray": []
@@ -116,5 +116,11 @@
     "screensaver": 150
   },
   "plugins": [],
-  "version": 1
+  "version": 1,
+  "disabledPlugins": [
+    "omarchy.bluetooth"
+  ],
+  "cloneSourceRestores": [
+    "ssupt.bluetooth-audio"
+  ]
 }

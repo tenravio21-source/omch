@@ -1,0 +1,141 @@
+#!/bin/bash
+
+# omarchy:summary=Update a Bluetooth device property and report actionable failures
+# omarchy:group=bluetooth
+# omarchy:args=<name|trusted|blocked|wakeAllowed> <dbus-path> <value>
+
+set -uo pipefail
+export LC_ALL=C
+
+property=${1:-}
+device_path=${2:-}
+value=${3-}
+
+if (( $# != 3 )) \
+  || [[ $property != name && $property != trusted && $property != blocked && $property != wakeAllowed ]] \
+  || [[ ! $device_path =~ ^/org/bluez/hci[0-9]+/dev_([0-9A-Fa-f]{2}_){5}[0-9A-Fa-f]{2}$ ]]; then
+  echo "Usage: bluetooth-device-property <name|trusted|blocked|wakeAllowed> <dbus-path> <value>" >&2
+  exit 1
+fi
+
+case "$property" in
+  name)
+    if (( ${#value} > 160 )); then
+      echo "Bluetooth device names must be 160 bytes or fewer." >&2
+      exit 1
+    fi
+    if [[ $value == *[$'\001'-$'\037'$'\177']* ]] || ! jq -ne --arg value "$value" '
+      $value
+      | test("[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+      | not
+    ' >/dev/null; then
+      echo "Bluetooth device names cannot contain control characters." >&2
+      exit 1
+    fi
+    bluez_property=Alias
+    signature=s
+    wire_value=$value
+    ;;
+  trusted)
+    bluez_property=Trusted
+    signature=b
+    ;;
+  blocked)
+    bluez_property=Blocked
+    signature=b
+    ;;
+  wakeAllowed)
+    bluez_property=WakeAllowed
+    signature=b
+    ;;
+esac
+
+if [[ $signature == b ]]; then
+  case "${value,,}" in
+    true|1|yes|on) wire_value=true ;;
+    false|0|no|off) wire_value=false ;;
+    *)
+      echo "Bluetooth boolean values must be true or false." >&2
+      exit 1
+      ;;
+  esac
+fi
+
+runtime_dir=
+for candidate in "${XDG_RUNTIME_DIR:-}" "${XDG_STATE_HOME:-}" "${HOME:+${HOME}/.cache}"; do
+  if [[ -n $candidate && -d $candidate && -w $candidate && -x $candidate ]]; then
+    runtime_dir=$candidate
+    break
+  fi
+done
+if [[ -z $runtime_dir ]]; then
+  runtime_dir="/tmp/omarchy-bluetooth-${EUID}"
+  mkdir -p -m 700 -- "$runtime_dir" 2>/dev/null || true
+  if [[ -L $runtime_dir || ! -d $runtime_dir || ! -O $runtime_dir || ! -w $runtime_dir || ! -x $runtime_dir ]] \
+      || ! chmod 700 -- "$runtime_dir" 2>/dev/null \
+      || [[ $(stat -Lc %a -- "$runtime_dir" 2>/dev/null) != 700 ]]; then
+    echo "Could not open the Bluetooth mutation lock." >&2
+    exit 1
+  fi
+fi
+bluetooth_lock="${runtime_dir}/omarchy-bluetooth-mutation-${EUID}.lock"
+old_umask=$(umask)
+umask 077
+if [[ -L $bluetooth_lock ]] || ! exec 9>>"$bluetooth_lock"; then
+  umask "$old_umask"
+  echo "Could not open the Bluetooth mutation lock." >&2
+  exit 1
+fi
+umask "$old_umask"
+flock -w 5 9 || {
+  echo "Another Bluetooth operation is still finishing." >&2
+  exit 1
+}
+
+output=
+status=0
+output=$(timeout --kill-after=2s 5s busctl -- set-property \
+  org.bluez "$device_path" org.bluez.Device1 \
+  "$bluez_property" "$signature" "$wire_value" 2>&1 9>&-) || status=$?
+if (( status == 0 )); then
+  exit 0
+fi
+
+if (( status == 124 || status == 137 )); then
+  echo "Changing the Bluetooth device setting timed out." >&2
+  exit 1
+fi
+
+lower=${output,,}
+case "$lower" in
+  *unknownobject*|*unknown\ object*|*does\ not\ exist*|*no\ such\ object*)
+    echo "This device is no longer available." >&2
+    ;;
+  *notready*|*not\ ready*)
+    echo "The Bluetooth adapter is not ready. Turn Bluetooth on and try again." >&2
+    ;;
+  *accessdenied*|*notauthorized*|*not\ authorized*|*notpermitted*|*not\ permitted*)
+    echo "BlueZ did not permit this device setting to be changed." >&2
+    ;;
+  *unknownproperty*|*unknown\ property*|*invalidargs*|*invalid\ argument*)
+    if [[ $property == wakeAllowed ]]; then
+      echo "This device or Bluetooth adapter does not support wake permission." >&2
+    elif [[ $property == name ]]; then
+      echo "BlueZ rejected this device name." >&2
+    else
+      echo "BlueZ rejected this device setting." >&2
+    fi
+    ;;
+  *timed\ out*|*timeout*)
+    echo "Changing the Bluetooth device setting timed out." >&2
+    ;;
+  *)
+    case "$property" in
+      name) echo "Could not rename this device." >&2 ;;
+      trusted) echo "Could not update whether this device is trusted." >&2 ;;
+      blocked) echo "Could not update whether this device is blocked." >&2 ;;
+      wakeAllowed) echo "Could not change wake permission." >&2 ;;
+    esac
+    ;;
+esac
+exit 1

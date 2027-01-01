@@ -1,0 +1,436 @@
+#!/bin/bash
+
+# omarchy:summary=Control a Bluetooth device and report actionable failures
+# omarchy:group=bluetooth
+# omarchy:args=<pair|connect|disconnect|forget> <address> [dbus-path]
+
+set -uo pipefail
+export LC_ALL=C
+
+action=${1:-}
+address=${2:-}
+device_path=${3:-}
+
+if (( $# < 2 || $# > 3 )) \
+  || [[ $action != pair && $action != connect && $action != disconnect && $action != forget ]] \
+  || [[ ! $address =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; then
+  echo "Usage: bluetooth-device-action <pair|connect|disconnect|forget> <address> [dbus-path]" >&2
+  exit 1
+fi
+if [[ -n $device_path ]]; then
+  path_address=${device_path##*/dev_}
+  path_address=${path_address//_/:}
+  if [[ ! $device_path =~ ^/org/bluez/hci[0-9]+/dev_([0-9A-Fa-f]{2}_){5}[0-9A-Fa-f]{2}$ ]] \
+      || [[ ${path_address^^} != "${address^^}" ]]; then
+    echo "The Bluetooth device path does not match its address." >&2
+    exit 1
+  fi
+fi
+adapter_path=${device_path%/dev_*}
+
+active_control_pid=
+active_output_file=
+bluez_attempt_started=false
+
+cleanup() {
+  [[ -z $active_output_file ]] || rm -f -- "$active_output_file"
+}
+
+disconnect_cleanup_failed() {
+  local status=$1
+  local output=$2
+  local lower=${output,,}
+
+  if [[ $lower == *notconnected* || $lower == *not\ connected*
+      || $lower == *doesnotexist* || $lower == *does\ not\ exist*
+      || $lower == *unknownobject* || $lower == *unknown\ object*
+      || $lower == *no\ such\ object* ]]; then
+    return 1
+  fi
+  if (( status != 0 )) || [[ $lower == *org.bluez.error*
+      || $lower == *org.freedesktop.dbus.error*
+      || $lower == *"failed to "* || $lower == *"call failed"*
+      || $lower == *"not available"* || $lower == error:* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+cancel_active_control() {
+  # Ignore duplicate termination signals (for example, parent-death SIGTERM
+  # after an explicit cancel) while bounded cleanup runs, without setting
+  # SIG_IGN that child commands would inherit across exec.
+  trap ':' INT TERM HUP
+  if [[ -n $active_control_pid ]]; then
+    kill -TERM "$active_control_pid" >/dev/null 2>&1 || true
+    wait "$active_control_pid" >/dev/null 2>&1 || true
+    active_control_pid=
+  fi
+  # Stopping the client does not cancel BlueZ's outstanding Connect request.
+  # Disconnect aborts it on the daemon before a replacement device is tried.
+  if [[ $bluez_attempt_started == true && ( $action == pair || $action == connect ) ]]; then
+    local disconnect_output= disconnect_status=0
+    if [[ -n $device_path ]]; then
+      if [[ $action == pair ]]; then
+        timeout --kill-after=1s 2s busctl -- call org.bluez "$device_path" \
+          org.bluez.Device1 CancelPairing >/dev/null 2>&1 9>&- || true
+      fi
+      disconnect_output=$(timeout --kill-after=1s 2s busctl -- call org.bluez "$device_path" \
+        org.bluez.Device1 Disconnect 2>&1 9>&-) || disconnect_status=$?
+    else
+      if [[ $action == pair ]]; then
+        timeout --kill-after=1s 2s bluetoothctl cancel-pairing "$address" >/dev/null 2>&1 9>&- || true
+      fi
+      disconnect_output=$(timeout --kill-after=1s 2s bluetoothctl disconnect "$address" 2>&1 9>&-) \
+        || disconnect_status=$?
+    fi
+    disconnect_output=$(printf '%s' "$disconnect_output" | strip_terminal_codes)
+    if disconnect_cleanup_failed "$disconnect_status" "$disconnect_output"; then
+      failure_message disconnect "$disconnect_status" "$disconnect_output" >&2
+      # Exit 131 signals to the service that cancellation cleanup failed and the
+      # original connection's final state is unknown.
+      exit 131
+    fi
+  fi
+  exit 130
+}
+
+trap cleanup EXIT
+trap cancel_active_control INT TERM HUP
+
+mutation_lock_dir() {
+  local candidate fallback
+  for candidate in "${XDG_RUNTIME_DIR:-}" "${XDG_STATE_HOME:-}" "${HOME:+${HOME}/.cache}"; do
+    if [[ -n $candidate && -d $candidate && -w $candidate && -x $candidate ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  fallback="/tmp/omarchy-bluetooth-${EUID}"
+  mkdir -p -m 700 -- "$fallback" 2>/dev/null || true
+  if [[ -L $fallback || ! -d $fallback || ! -O $fallback || ! -w $fallback || ! -x $fallback ]] \
+      || ! chmod 700 -- "$fallback" 2>/dev/null \
+      || [[ $(stat -Lc %a -- "$fallback" 2>/dev/null) != 700 ]]; then
+    return 1
+  fi
+  printf '%s\n' "$fallback"
+}
+
+acquire_mutation_lock() {
+  local runtime_dir bluetooth_lock lock_deadline old_umask
+  runtime_dir=$(mutation_lock_dir) || {
+    echo "Could not open the Bluetooth mutation lock." >&2
+    return 1
+  }
+  bluetooth_lock="${runtime_dir}/omarchy-bluetooth-mutation-${EUID}.lock"
+  lock_deadline=$(( $(date +%s) + 30 ))
+  old_umask=$(umask)
+  umask 077
+  if [[ -L $bluetooth_lock ]] || ! exec 9>>"$bluetooth_lock"; then
+    umask "$old_umask"
+    echo "Could not open the Bluetooth mutation lock." >&2
+    return 1
+  fi
+  umask "$old_umask"
+  while ! flock -n 9; do
+    if (( $(date +%s) >= lock_deadline )); then
+      echo "Another Bluetooth operation is still finishing." >&2
+      return 1
+    fi
+    sleep 0.05 9>&- &
+    active_control_pid=$!
+    wait "$active_control_pid" || true
+    active_control_pid=
+  done
+}
+
+strip_terminal_codes() {
+  sed $'s/\033\[[0-9;?]*[ -\/]*[@-~]//g'
+}
+
+failure_message() {
+  local phase=$1
+  local status=$2
+  local output=$3
+  local lower=${output,,}
+  local detail
+
+  if (( status == 124 || status == 137 )); then
+    case "$phase" in
+      pair) echo "Pairing timed out. Put the device in pairing mode and try again." ;;
+      connect) echo "Connection timed out. Make sure the device is nearby and awake." ;;
+      disconnect) echo "Disconnecting the device timed out." ;;
+      remove) echo "Forgetting the device timed out." ;;
+      *) echo "The Bluetooth operation timed out." ;;
+    esac
+    return
+  fi
+
+  case "$lower" in
+    *key-missing*|*key\ missing*|*pin\ or\ key\ missing*)
+      echo "Authentication failed because the pairing key is missing. Pair the device again."
+      ;;
+    *notauthorized*|*not\ authorized*)
+      echo "Authentication was not authorized. Pair the device again."
+      ;;
+    *authenticationrejected*|*authentication\ rejected*)
+      echo "Pairing was rejected by the device. Confirm the code and try again."
+      ;;
+    *authenticationfailed*|*authentication\ failed*)
+      echo "Pairing failed authentication. Remove the device's old pairing and try again."
+      ;;
+    *authenticationtimeout*|*authentication\ timeout*)
+      echo "Pairing timed out. Put the device in pairing mode and try again."
+      ;;
+    *authenticationcanceled*|*authenticationcancelled*|*authentication\ canceled*|*authentication\ cancelled*)
+      echo "Pairing was cancelled."
+      ;;
+    *blocked*)
+      echo "This device is blocked. Unblock it before trying again."
+      ;;
+    *notready*|*not\ ready*)
+      echo "The Bluetooth adapter is not ready. Turn Bluetooth on and try again."
+      ;;
+    *inprogress*|*in\ progress*)
+      echo "Another Bluetooth operation is already in progress."
+      ;;
+    *profile-unavailable*|*profile\ unavailable*)
+      echo "The device's Bluetooth service is unavailable. Reconnect or repair the device."
+      ;;
+    *connectionattemptfailed*|*page-timeout*|*connection\ attempt\ failed*)
+      echo "The device did not respond. Make sure it is nearby, awake, and not connected elsewhere."
+      ;;
+    *notavailable*|*not\ available*)
+      echo "The device is unavailable. Make sure it is nearby and in pairing mode."
+      ;;
+    *)
+      detail=$(printf '%s\n' "$output" | awk 'NF { line=$0 } END { print line }')
+      case "$phase" in
+        power) printf 'Could not power on the Bluetooth adapter%s\n' "${detail:+: $detail}" ;;
+        pair) printf 'Could not pair with the device%s\n' "${detail:+: $detail}" ;;
+        connect) printf 'Could not connect to the device%s\n' "${detail:+: $detail}" ;;
+        disconnect) printf 'Could not disconnect the device%s\n' "${detail:+: $detail}" ;;
+        remove) printf 'Could not forget the device%s\n' "${detail:+: $detail}" ;;
+        *) printf 'The Bluetooth operation failed%s\n' "${detail:+: $detail}" ;;
+      esac
+      ;;
+  esac
+}
+
+run_control() {
+  local phase=$1
+  local seconds=$2
+  shift 2
+
+  local output status lower failed=false
+  local -a command=(bluetoothctl "$@")
+  if [[ -n $device_path ]]; then
+    # Use the owning BlueZ object, including for a device on a secondary
+    # controller. Non-interactive bluetoothctl also uses BlueZ's default agent.
+    case "$phase" in
+      pair) command=(busctl -- call org.bluez "$device_path" org.bluez.Device1 Pair) ;;
+      connect) command=(busctl -- call org.bluez "$device_path" org.bluez.Device1 Connect) ;;
+      disconnect) command=(busctl -- call org.bluez "$device_path" org.bluez.Device1 Disconnect) ;;
+      remove) command=(busctl -- call org.bluez "$adapter_path" org.bluez.Adapter1 RemoveDevice o "$device_path") ;;
+      trust) command=(busctl -- set-property org.bluez "$device_path" org.bluez.Device1 Trusted b true) ;;
+      power) command=(busctl -- set-property org.bluez "$adapter_path" org.bluez.Adapter1 Powered b true) ;;
+      *) return 1 ;;
+    esac
+  fi
+  active_output_file=$(mktemp) || {
+    echo "Could not start the Bluetooth operation." >&2
+    return 1
+  }
+  timeout --kill-after=2s "${seconds}s" "${command[@]}" >"$active_output_file" 2>&1 9>&- &
+  active_control_pid=$!
+  status=0
+  wait "$active_control_pid" || status=$?
+  active_control_pid=
+
+  output=$(strip_terminal_codes <"$active_output_file")
+  rm -f -- "$active_output_file"
+  active_output_file=
+  lower=${output,,}
+
+  # These outcomes already satisfy the requested idempotent operation.
+  if [[ $phase == connect && ( $lower == *alreadyconnected* || $lower == *already\ connected* ) ]]; then
+    return 0
+  fi
+  if [[ $phase == pair && ( $lower == *alreadyexists* || $lower == *already\ exists* || $lower == *already\ paired* ) ]]; then
+    return 0
+  fi
+  if [[ $phase == disconnect && ( $lower == *notconnected* || $lower == *not\ connected* ) ]]; then
+    return 0
+  fi
+  if [[ $phase == remove && -n $device_path
+      && ( $lower == *doesnotexist* || $lower == *does\ not\ exist* ) ]]; then
+    return 0
+  fi
+
+  (( status == 0 )) || failed=true
+  if [[ $lower == *org.bluez.error* || $lower == *"failed to "*
+      || $lower == *"not available"* || $lower == error:* ]]; then
+    failed=true
+  fi
+
+  if [[ $failed == true ]]; then
+    failure_message "$phase" "$status" "$output" >&2
+    return 1
+  fi
+}
+
+bluetoothctl_bool_property() {
+  local output=$1
+  local property=$2
+  local line value=
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    if [[ $line =~ ^[[:space:]]+${property}:[[:space:]]*(yes|no)[[:space:]]*$ ]]; then
+      value=${BASH_REMATCH[1]}
+    fi
+  done <<<"$output"
+  [[ -n $value ]] || return 1
+  printf '%s\n' "$value"
+}
+
+bluetoothctl_has_device_header() {
+  local output=$1
+  local expected=${2^^}
+  local line
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    if [[ ${line^^} =~ ^DEVICE[[:space:]]+${expected}([[:space:]]|$) ]]; then
+      return 0
+    fi
+  done <<<"$output"
+  return 1
+}
+
+adapter_powered() {
+  local state
+  state=$(timeout --kill-after=1s 2s busctl -- get-property \
+    org.bluez "$adapter_path" org.bluez.Adapter1 Powered 2>/dev/null 9>&-) || return 1
+  [[ $state == "b true" ]]
+}
+
+ensure_powered() {
+  local state powered
+  if [[ -n $device_path ]]; then
+    adapter_powered && return 0
+  else
+    state=$(timeout --kill-after=1s 2s bluetoothctl show 2>/dev/null 9>&- | strip_terminal_codes) || state=
+    powered=$(bluetoothctl_bool_property "$state" Powered) || powered=
+    [[ $powered == yes ]] && return 0
+  fi
+
+  timeout --kill-after=2s 15s omarchy-bluetooth-power on >/dev/null 2>&1 9>&- &
+  active_control_pid=$!
+  local power_status=0
+  wait "$active_control_pid" || power_status=$?
+  active_control_pid=
+  if [[ -n $device_path ]]; then
+    # The helper unblocks rfkill and considers any powered controller a success.
+    # Check the device's own adapter after rfkill, and power it if needed.
+    adapter_powered || run_control power 5
+    return
+  fi
+  if (( power_status != 0 )); then
+    echo "The Bluetooth adapter could not be powered on." >&2
+    return 1
+  fi
+}
+
+ensure_not_blocked() {
+  local info blocked=
+  if [[ -n $device_path ]]; then
+    info=$(timeout --kill-after=1s 2s busctl -- get-property \
+      org.bluez "$device_path" org.bluez.Device1 Blocked 2>/dev/null 9>&-) || return 0
+    [[ $info == "b true" ]] && blocked=yes
+  else
+    info=$(timeout --kill-after=1s 2s bluetoothctl info "$address" 2>/dev/null 9>&- | strip_terminal_codes) || return 0
+    if bluetoothctl_has_device_header "$info" "$address"; then
+      blocked=$(bluetoothctl_bool_property "$info" Blocked) || blocked=
+    fi
+  fi
+  if [[ $blocked == yes ]]; then
+    echo "This device is blocked. Unblock it before trying again." >&2
+    return 1
+  fi
+}
+
+device_has_bond() {
+  local state status=0 bonded= paired=
+  if [[ -n $device_path ]]; then
+    state=$(timeout --kill-after=1s 2s busctl -- get-property \
+      org.bluez "$device_path" org.bluez.Device1 Bonded 2>&1 9>&-) || status=$?
+    if (( status == 0 )); then
+      [[ $state == "b true" ]]
+      return
+    fi
+    # Only fall back to Paired on older BlueZ releases where Device1.Bonded
+    # does not exist. Timeouts or other D-Bus errors must not grant Trusted
+    # from Paired alone because pairing does not imply a persisted bond.
+    if (( status == 124 || status == 137 )); then
+      return 1
+    fi
+    case "${state,,}" in
+      *unknownproperty*|*"unknown property"*|*"no such property"*)
+        state=$(timeout --kill-after=1s 2s busctl -- get-property \
+          org.bluez "$device_path" org.bluez.Device1 Paired 2>/dev/null 9>&-) || return 1
+        [[ $state == "b true" ]]
+        return
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  fi
+
+  state=$(timeout --kill-after=1s 2s bluetoothctl info "$address" 2>/dev/null 9>&- \
+    | strip_terminal_codes) || return 1
+  bluetoothctl_has_device_header "$state" "$address" || return 1
+  paired=$(bluetoothctl_bool_property "$state" Paired) || paired=
+  if bonded=$(bluetoothctl_bool_property "$state" Bonded); then
+    [[ $bonded == yes && $paired != no ]]
+    return
+  fi
+  # Older BlueZ (< 5.65) omits Bonded entirely from bluetoothctl info.
+  [[ $paired == yes ]]
+}
+
+trust_device() {
+  # Trust is a convenience for future incoming reconnects, not a condition for
+  # completing the user's immediate pair request.
+  run_control trust 5 trust "$address" >/dev/null 2>&1 || true
+}
+
+acquire_mutation_lock || exit 1
+
+case "$action" in
+  pair)
+    ensure_powered || exit 1
+    ensure_not_blocked || exit 1
+    bluez_attempt_started=true
+    run_control pair 20 pair "$address" || exit 1
+    if device_has_bond; then
+      trust_device
+    fi
+    run_control connect 20 connect "$address" || exit 1
+    ;;
+  connect)
+    ensure_powered || exit 1
+    ensure_not_blocked || exit 1
+    bluez_attempt_started=true
+    run_control connect 20 connect "$address" || exit 1
+    ;;
+  disconnect)
+    run_control disconnect 10 disconnect "$address" || exit 1
+    ;;
+  forget)
+    # Removal is authoritative and also tears down a live connection. Do not
+    # power the radio on just to remove cached bonding data, and do not make a
+    # misbehaving device's failed disconnect prevent it being forgotten.
+    run_control disconnect 10 disconnect "$address" >/dev/null 2>&1 || true
+    run_control remove 10 remove "$address" || exit 1
+    ;;
+esac
