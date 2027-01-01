@@ -10,7 +10,7 @@ osc52 = "CopyPaste"
 normal = { family = "Victor Mono" }
 bold = { family = "Victor Mono" }
 italic = { family = "Victor Mono" }
-size = 11
+size = 8
 
 [window]
 padding.x = 14
