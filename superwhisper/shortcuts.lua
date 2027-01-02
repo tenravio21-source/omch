@@ -9,7 +9,7 @@ package.loaded["superwhisper.shortcuts"] = close_guard
 pipe:write('{"version":1,"command":"bridge_close_armed"}\n')
 -- The recording overlays animate themselves; Hyprland's layer fade on top
 -- would hold back each one's appearance (app/tests/hyprland_overlay_animation.py).
-hl.layer_rule({ match = { namespace = "^(superwhisper-edge-glow|superwhisper-indicator)$" }, no_anim = true, animation = "none" })
+hl.layer_rule({ match = { namespace = "^(superwhisper-edge-glow|superwhisper-indicator|superwhisper-live-hud|superwhisper-live-hud-area)$" }, no_anim = true, animation = "none" })
 -- Shortcut edges and correction-window key events cross the local pipe.
 -- Keys are observed, not consumed (a hold on Alt alone is the exception; see bind).
 local active, last_code, serial = nil, nil, 0
@@ -17,13 +17,25 @@ local cancel_pending = nil
 local modifiers = {}
 local caps_lock = false
 local modifier_codes = {[42]=true,[54]=true,[29]=true,[97]=true,[56]=true,[100]=true,[125]=true,[126]=true}
--- Omarchy starts and stops push-to-talk on F9 and Right Alt with a press and a
--- release binding, and Hyprland skips a release binding once another key or a
--- mouse button was released during the hold (KeybindManager::shadowKeybinds).
--- Under Omarchy, report those keys' own edges: the daemon stops a recording
--- that one of them started when it comes up (shortcuts::PushToTalk).
-local push_to_talk = type(o) == 'table' and {[67]=true,[100]=true} or {}
-local push_to_talk_chords = {F9=67, ['ALT+ALT_R']=100}
+-- Hyprland can shadow Omarchy's push-to-talk release bind, so report that key's own edges.
+local omarchy_defaults = type(o) == 'table' and _G.omarchy_default_bindings ~= false
+local owned = omarchy_defaults and o.dictation_keys
+local dictation_installed = false
+local omarchy_dictation, push_to_talk, push_to_talk_chords = {}, {}, {}
+if omarchy_defaults then
+  if type(o.dictation_installed) == 'function' then
+    dictation_installed = o.dictation_installed()
+    if dictation_installed then
+      omarchy_dictation = {['ALT+SPACE']=true, ['ALT+ALT_R']=true}
+      push_to_talk = {[100]=true}
+      push_to_talk_chords = {F9=67, ['ALT+ALT_R']=100}
+    end
+  elseif type(owned) == 'table' or (type(o.cmd_present) == 'function' and o.cmd_present('omarchy-dictation')) then
+    omarchy_dictation = {['F9']=true, ['ALT+ALT_R']=true, ['CTRL+SUPER+X']=true}
+    push_to_talk = {[67]=true,[100]=true}
+    push_to_talk_chords = {F9=67, ['ALT+ALT_R']=100}
+  end
+end
 local function emit(id, edge, token)
   pipe:write(string.format('{"version":1,"command":"shortcut_event","id":"%s","edge":"%s","token":"%s"}\n', id, edge, token))
   pipe:flush()
@@ -49,21 +61,41 @@ local function submit_on(key, ignore_mods)
   end, {description='Superwhisper: send', ignore_mods=ignore_mods})
   arm()
 end
+-- A one-shot chord's key event arrives before its bind, so it is held back from the correction
+-- window until the bind drops it, or the next key event shows that the chord was not taken.
+-- Without Ctrl, Alt or Super a chord types nothing there, so only those masks are held.
+local one_shot_masks, held_key = {}, nil
+local mask_bits = {SHIFT=1, CTRL=2, ALT=4, SUPER=8}
+local function hold_key_for(chord)
+  local mask = 0
+  for part in chord:gmatch('[^+]+') do mask = mask + (mask_bits[part] or 0) end
+  if mask > 1 then one_shot_masks[mask] = true end
+end
 hl.on('input.keyboard.key', function(code, time, state)
+  if held_key then
+    pipe:write(held_key)
+    pipe:flush()
+    held_key = nil
+  end
   -- Hyprland's Lua event exposes XKB codes; the table uses evdev codes.
   code = code - 8
   if code == 58 and state == 1 then caps_lock = not caps_lock end
   if modifier_codes[code] then modifiers[code] = state == 1 and true or nil end
   if state ~= 0 then
-    local mask = caps_lock and 16 or 0
+    local mask = 0
     if modifiers[42] or modifiers[54] then mask = mask + 1 end
     if modifiers[29] or modifiers[97] then mask = mask + 2 end
     if modifiers[56] or modifiers[100] then mask = mask + 4 end
     if modifiers[125] or modifiers[126] then mask = mask + 8 end
     local window = hl.get_active_window()
     local address = window and window.address or ''
-    pipe:write(string.format('{"version":1,"command":"auto_vocabulary_key","code":%d,"modifiers":%d,"address":%q}\n', code, mask, address))
-    pipe:flush()
+    local line = string.format('{"version":1,"command":"auto_vocabulary_key","code":%d,"modifiers":%d,"address":%q}\n', code, mask + (caps_lock and 16 or 0), address)
+    if state == 1 and one_shot_masks[mask] and not modifier_codes[code] then
+      held_key = line
+    else
+      pipe:write(line)
+      pipe:flush()
+    end
   end
   if state == 1 and (code == 28 or code == 96) and next(modifiers) == nil then
     pipe:write('{"version":1,"command":"auto_vocabulary_submit"}\n')
@@ -95,13 +127,6 @@ hl.on('input.keyboard.key', function(code, time, state)
     active.interrupted = true
   end
 end)
--- Omarchy lists its dictation keys (F9, Super+Ctrl+X, and Right Alt on newer
--- Omarchy) in o.dictation_keys. Those keys only ever reach the chosen
--- dictation provider, so when a Superwhisper shortcut uses one, Superwhisper
--- takes the key over instead of both firing. Any other binding on a key is
--- refused when saving, and saving rolls back if one is still there after the
--- reload (an Omarchy without o.dictation_keys). One hl.unbind per key:
--- unbinding a key's press and release handles one by one crashes Hyprland 0.56.
 local function chord_id(chord)
   local parts = {}
   for part in chord:gmatch('[^+]+') do parts[#parts + 1] = part:gsub('%s', ''):upper() end
@@ -110,21 +135,32 @@ local function chord_id(chord)
   parts[#parts + 1] = key
   return table.concat(parts, '+')
 end
-local function take_over(chord)
-  local owned = type(o) == 'table' and o.dictation_keys
-  if type(owned) ~= 'table' then return end
+local own_chords = {}
+local bind_hold = dictation_installed and o.bind_hold
+if type(bind_hold) == 'function' then
+  -- Omarchy's migration registers F9 in bindings.lua after this file loads.
+  o.bind_hold = function(keys, press_desc, press, release_desc, release, options)
+    if type(keys) == 'string' and chord_id(keys) == 'F9'
+        and (press == 'omarchy-dictation start' or press_desc == 'Start dictation (push-to-talk)') then
+      -- A key Superwhisper binds stays its own, as take_over does for o.dictation_keys.
+      if own_chords.F9 then return end
+      push_to_talk[push_to_talk_chords.F9] = true
+    end
+    return bind_hold(keys, press_desc, press, release_desc, release, options)
+  end
+end
+-- One unbind per chord from the proposed o.dictation_keys: unbinding each handle crashes Hyprland 0.56.
+local function take_over(chord, one_shot)
+  if type(owned) ~= 'table' then return true end
   for keys in pairs(owned) do
     if chord_id(keys) == chord_id(chord) then
+      if one_shot then return false end
       hl.unbind(keys)
       owned[keys] = nil
     end
   end
+  return true
 end
--- Omarchy's dictation keys, as chord_id spells them. An Omarchy that no longer
--- hands them over (no o.dictation_keys) keeps binding them to the selected
--- provider, which is Superwhisper whenever this file is loaded, so a shortcut
--- on one of them is already Superwhisper's: binding it again would fire twice.
-local omarchy_dictation = {['F9']=true, ['ALT+ALT_R']=true, ['CTRL+SUPER+X']=true}
 -- A mouse button's release reaches no Lua event, so a release binding reports
 -- it. Transparent, so no binding shadows it: from Hyprland 0.57 the button's
 -- own press binding did (shadowBinds after a consuming press), and the hold
@@ -138,14 +174,18 @@ local function bind_release(button)
     if active and active.code == button then
       emit(active.id, 'up', active.token)
       active = nil
+      arm()
     end
   end, {description='Superwhisper: release', release=true, non_consuming=true, ignore_mods=true, transparent=true})
 end
-local function bind(id, chord, solo, cancel)
-  if type(o) == 'table' and type(o.dictation_keys) ~= 'table' and omarchy_dictation[chord_id(chord)] then return end
-  take_over(chord)
+local function bind(id, chord, solo, cancel, one_shot)
+  -- Reserve Omarchy's chords in every slot, including in previously saved settings.
+  if (one_shot or type(owned) ~= 'table') and omarchy_dictation[chord_id(chord)] then return end
+  if not take_over(chord, one_shot) then return end
+  local key = chord_id(chord)
+  own_chords[key] = true
   -- A key Superwhisper binds is no longer Omarchy's push-to-talk key.
-  local taken = push_to_talk_chords[chord_id(chord)]
+  local taken = push_to_talk_chords[key]
   if taken then push_to_talk[taken] = nil end
   -- Keys are observed, not consumed, so a lone modifier still works for
   -- everything else -- except a hold on Alt alone. Apps would see it as a
@@ -154,10 +194,11 @@ local function bind(id, chord, solo, cancel)
   -- consumed: Alt+key combinations still reach apps with Alt held (Hyprland
   -- keeps the modifier state), and AltGr layouts never match `Alt_R`.
   local lone_alt = solo and chord:match('Alt_[LR]$') ~= nil
-  local alt_chord = not solo and not cancel and chord_id(chord):find('ALT+', 1, true) ~= nil
-  if alt_chord then alt_chords[chord_id(chord)] = true end
+  local alt_chord = not solo and not cancel and key:find('ALT+', 1, true) ~= nil
+  if alt_chord then alt_chords[key] = true end
   -- A mouse button stands in for a key code: no key event ever matches it.
   local button = chord:match('mouse:%d+$')
+  if one_shot then hold_key_for(chord) end
   if button and not cancel then bind_release(button) end
   hl.bind(chord, function()
     local code = last_code
@@ -174,6 +215,12 @@ local function bind(id, chord, solo, cancel)
       arm()
       return
     end
+    if one_shot then
+      held_key = nil
+      pipe:write('{"version":1,"command":"'..id..'","shortcut":true}\n')
+      pipe:flush()
+      return
+    end
     if active then return end
     serial = serial + 1
     active = {id=id, token=tostring(serial), code=button or code, solo=solo}
@@ -181,11 +228,12 @@ local function bind(id, chord, solo, cancel)
     arm()
   end, {description='Superwhisper: '..id, non_consuming=(solo and not lone_alt) or cancel, ignore_mods=solo or (cancel and chord == 'Escape')})
 end
--- Omarchy binds Alt+Space only if o.dictation_installed() (elsewhere the tap strips Alt from the Space); a Superwhisper shortcut on it breaks the tap itself.
-if type(o) == 'table' and type(o.dictation_installed) == 'function' and o.dictation_installed() then
+-- Reuse the dictation check above. A Superwhisper shortcut breaks its own Alt tap.
+if dictation_installed then
   hl.bind('ALT + SPACE', function()
     if not alt_chords['ALT+SPACE'] then break_alt_tap() end
   end, {description='Superwhisper: keep Alt+Space from opening menus', non_consuming=true})
 end
 bind("toggle", "CTRL+ALT+space", false, false)
 bind("cancel", "Escape", false, true)
+-- sha256: 0c5c9580f8661c60a4b322fc2c0c8d3cc6f8c3a36bb1d3ca83597be1652f7040

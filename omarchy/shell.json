@@ -115,7 +115,11 @@
     "lock": 300,
     "screensaver": 150
   },
-  "plugins": [],
+  "plugins": [
+    {
+      "id": "io.github.mtolhuys.fathom"
+    }
+  ],
   "version": 1,
   "disabledPlugins": [
     "omarchy.bluetooth"
